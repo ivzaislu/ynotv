@@ -1,11 +1,12 @@
 # ynoTV Android TV platform bridge
 
 Android-only Tauri plugin. Exposes environment inspection and native SurfaceView
-preparation/release beneath the original WebView. Does not implement playback yet.
-The existing Rust libmpv core remains the intended player.
+preparation/release beneath the original WebView. The main-player binding uses
+the existing Rust libmpv core through AndroidMpv; actual playback is not validated yet.
 Original geometry commands now use this bridge on Android, with 0x0 denoting fullscreen.
-JNI retains the Java Surface through revocable GlobalRef leases; the player must still
-synchronize rendering teardown with Surface destruction before consuming those leases.
+JNI retains the Java Surface through revocable GlobalRef leases. Surface callbacks
+synchronously close the native consumer before revocation; resize updates are generation-scoped.
+playbackConnected reports a native binding, not successful decoding or rendering.
 
 See [port status, native dependency layout and limitations](../../docs/android-tv.md).
 

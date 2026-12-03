@@ -6,6 +6,8 @@ use tauri::{
 };
 
 pub mod native_surface;
+pub mod revocable;
+pub mod surface_registry;
 pub mod surface_slot;
 
 pub struct AndroidTv<R: Runtime>(PluginHandle<R>);
@@ -47,6 +49,14 @@ pub fn set_geometry<R: Runtime>(
                 height,
             },
         )
+        .map_err(|e| e.to_string())
+}
+
+/// Keep an existing preview rectangle; create fullscreen only when no view exists.
+pub fn ensure_surface<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    app.state::<AndroidTv<R>>()
+        .0
+        .run_mobile_plugin("ensureSurface", ())
         .map_err(|e| e.to_string())
 }
 

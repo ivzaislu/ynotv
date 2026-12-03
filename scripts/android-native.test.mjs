@@ -40,7 +40,9 @@ test('requires libmpv and checks every packaged shared dependency', async () => 
     await mkdir(directory);
     await assert.rejects(validateNativeDirectory(root, 'arm64-v8a'), /Missing/);
     await writeFile(path.join(directory, 'libmpv.so'), fixture('arm64-v8a'));
-    assert.deepEqual(await validateNativeDirectory(root, 'arm64-v8a'), ['libmpv.so']);
+    await assert.rejects(validateNativeDirectory(root, 'arm64-v8a'), /libavcodec.so/);
+    await writeFile(path.join(directory, 'libavcodec.so'), fixture('arm64-v8a'));
+    assert.deepEqual((await validateNativeDirectory(root, 'arm64-v8a')).sort(), ['libavcodec.so', 'libmpv.so']);
     await writeFile(path.join(directory, 'libavcodec.so'), fixture('x86_64'));
     await assert.rejects(validateNativeDirectory(root, 'arm64-v8a'), /libavcodec.so/);
   } finally {

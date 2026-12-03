@@ -12,6 +12,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
+#[cfg(target_os = "android")]
+type SharedMpv = crate::android_mpv::AndroidMpv;
+#[cfg(not(target_os = "android"))]
+type SharedMpv = Mpv;
+
+fn with_raw_mpv<T>(mpv: &SharedMpv, action: impl FnOnce(&Mpv) -> T) -> Option<T> {
+    #[cfg(target_os = "android")]
+    { mpv.with_raw(action) }
+    #[cfg(not(target_os = "android"))]
+    { Some(action(mpv)) }
+}
+
 /// Upper bound for the in-memory libmpv log ring buffer served by `get_log`.
 const MAX_LOG_LINES: usize = 8000;
 
@@ -117,7 +129,9 @@ pub struct MpvStatus {
 }
 
 pub struct MpvCoreState {
-    pub mpv: Arc<Mutex<Option<Arc<Mpv>>>>,
+    #[cfg(target_os = "android")]
+    initialize: tokio::sync::Mutex<()>,
+    pub mpv: Arc<Mutex<Option<Arc<SharedMpv>>>>,
     pub current_url: Mutex<Option<String>>,
     pub is_shutting_down: Arc<std::sync::atomic::AtomicBool>,
     /// Embedded main-player HWND on Windows, cached so geometry updates stay
@@ -172,6 +186,8 @@ unsafe extern "system" fn mpv_child_subclass_proc(
 impl MpvCoreState {
     pub fn new() -> Self {
         MpvCoreState {
+            #[cfg(target_os = "android")]
+            initialize: tokio::sync::Mutex::new(()),
             mpv: Arc::new(Mutex::new(None)),
             current_url: Mutex::new(None),
             is_shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -280,6 +296,11 @@ pub async fn init_mpv_with_params<R: Runtime>(
     let state = app.state::<MpvCoreState>();
 
     // Stop and teardown any existing MPV session
+    #[cfg(target_os = "android")]
+    let _initialize = state.initialize.lock().await;
+    #[cfg(target_os = "android")]
+    kill_mpv_inner(&app).await;
+    #[cfg(not(target_os = "android"))]
     kill_mpv(&app).await;
 
     // If the user switched engines in settings without restarting, a stale
@@ -309,9 +330,12 @@ pub async fn init_mpv_with_params<R: Runtime>(
     }
 
     let custom_params_clone = custom_params.clone();
+    #[cfg(not(target_os = "android"))]
     let init_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    #[cfg(not(target_os = "android"))]
     let init_err_cap = init_err.clone();
 
+    #[cfg(not(target_os = "android"))]
     let mpv = Mpv::with_initializer(move |init| {
         if let Err(e) = apply_common_options(&init, &custom_params_clone, embed_hwnd) {
             log::error!("[ynotv::mpv_core] pre-init error: {}", e);
@@ -360,22 +384,44 @@ pub async fn init_mpv_with_params<R: Runtime>(
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     let mpv_arc = Arc::new(mpv);
+    #[cfg(target_os = "android")]
+    let mpv_arc = {
+        tauri_plugin_android_tv::ensure_surface(&app)?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tauri_plugin_android_tv::native_surface::current()?.is_none() {
+            if tokio::time::Instant::now() >= deadline {
+                return Err("Android Surface was not created within two seconds".into());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let close_app = app.clone();
+        crate::android_mpv::AndroidMpv::create(
+            move |init| apply_common_options(init, &custom_params_clone, None),
+            move || { let _ = close_app.emit("mpv-ready", false); },
+        )?
+    };
     {
         let mut guard = state.mpv.lock().unwrap();
         *guard = Some(mpv_arc.clone());
     }
 
+    #[cfg(target_os = "android")]
+    let session_shutdown = mpv_arc.shutdown_signal();
+    #[cfg(not(target_os = "android"))]
+    let session_shutdown = state.is_shutting_down.clone();
+
     // Capture libmpv log-message events for the Diagnostics panel
     spawn_log_capture(
         app.clone(),
         mpv_arc.clone(),
-        state.is_shutting_down.clone(),
+        session_shutdown.clone(),
         state.log_lines.clone(),
     );
 
     // Start background status and event monitor
-    spawn_status_monitor(app.clone(), mpv_arc, state.is_shutting_down.clone());
+    spawn_status_monitor(app.clone(), mpv_arc.clone(), session_shutdown);
 
     #[cfg(windows)]
     {
@@ -384,7 +430,9 @@ pub async fn init_mpv_with_params<R: Runtime>(
         }
     }
 
-    let _ = app.emit("mpv-ready", true);
+    with_raw_mpv(&mpv_arc, |_| {
+        let _ = app.emit("mpv-ready", true);
+    }).ok_or("Android libmpv session closed during initialization")?;
 
     log::info!("[ynotv::mpv_core] libmpv initialized successfully");
     Ok(())
@@ -412,7 +460,7 @@ fn read_video_track_id(mpv: &Mpv) -> Option<Value> {
 
 fn spawn_status_monitor<R: Runtime>(
     app: AppHandle<R>,
-    mpv: Arc<Mpv>,
+    mpv: Arc<SharedMpv>,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
 ) {
     tauri::async_runtime::spawn(async move {
@@ -422,76 +470,80 @@ fn spawn_status_monitor<R: Runtime>(
 
         while !shutdown.load(std::sync::atomic::Ordering::Relaxed) {
             tokio::time::sleep(Duration::from_millis(250)).await;
+            #[cfg(target_os = "android")]
+            if shutdown.load(std::sync::atomic::Ordering::Acquire) { break; }
 
-            let pause: bool = mpv.get_property("pause").unwrap_or(true);
-            let volume: f64 = mpv.get_property("volume").unwrap_or(100.0);
-            let mute: bool = mpv.get_property("mute").unwrap_or(false);
-            let position: f64 = mpv.get_property("time-pos").unwrap_or(0.0);
-            let duration: f64 = mpv.get_property("duration").unwrap_or(0.0);
-            let paused_for_cache: bool = mpv.get_property("paused-for-cache").unwrap_or(false);
-            let core_idle: bool = mpv.get_property("core-idle").unwrap_or(true);
-            let eof_reached: bool = mpv.get_property("eof-reached").unwrap_or(false);
-            let video_format: Option<String> = mpv.get_property("video-format").ok();
-            let video_track_id = read_video_track_id(&mpv);
+            if with_raw_mpv(&mpv, |mpv| {
+                let pause: bool = mpv.get_property("pause").unwrap_or(true);
+                let volume: f64 = mpv.get_property("volume").unwrap_or(100.0);
+                let mute: bool = mpv.get_property("mute").unwrap_or(false);
+                let position: f64 = mpv.get_property("time-pos").unwrap_or(0.0);
+                let duration: f64 = mpv.get_property("duration").unwrap_or(0.0);
+                let paused_for_cache: bool = mpv.get_property("paused-for-cache").unwrap_or(false);
+                let core_idle: bool = mpv.get_property("core-idle").unwrap_or(true);
+                let eof_reached: bool = mpv.get_property("eof-reached").unwrap_or(false);
+                let video_format: Option<String> = mpv.get_property("video-format").ok();
+                let video_track_id = read_video_track_id(&mpv);
 
-            // Emit playback-restart on transition from idle to active. The
-            // mpv-file-loaded event is emitted by the event loop at the real
-            // FileLoaded event (which also suppresses mpv's auto-selected
-            // subtitle tracks), so it is not duplicated here.
-            if was_idle && !core_idle {
-                let _ = app.emit("mpv-playback-restart", true);
-            }
-            was_idle = core_idle;
-
-            // Detect seek (jump in position larger than 2 seconds not accounted for by elapsed time)
-            if (position - last_position).abs() > 2.0 && !core_idle {
-                let _ = app.emit("mpv-seek", true);
-            }
-            last_position = position;
-
-            // End-of-file & stream ended events
-            if eof_reached && !last_eof_reached {
-                let _ = app.emit("mpv-end-file", json!({
-                    "reason": "eof",
-                    "position": position,
-                    "duration": duration,
-                }));
-                let _ = app.emit("mpv-stream-ended", ());
-            }
-            last_eof_reached = eof_reached;
-
-            // Timeshift / Live buffer updates
-            if let Ok(demuxer_cache) = mpv.get_property::<f64>("demuxer-cache-duration") {
-                let cache_start: f64 = mpv.get_property("demuxer-cache-state/cache-start").unwrap_or(0.0);
-                let cache_end: f64 = mpv.get_property("demuxer-cache-state/cache-end").unwrap_or(position + demuxer_cache);
-                let cached_duration = (cache_end - cache_start).max(demuxer_cache);
-                let behind_live = (cache_end - position).max(0.0);
-                if cached_duration > 0.0 {
-                    let ts_state = json!({
-                        "cacheStart": cache_start,
-                        "cacheEnd": cache_end,
-                        "timePos": position,
-                        "behindLive": behind_live,
-                        "cachedDuration": cached_duration,
-                    });
-                    let _ = app.emit("timeshift-update", ts_state);
+                // Emit playback-restart on transition from idle to active. The
+                // mpv-file-loaded event is emitted by the event loop at the real
+                // FileLoaded event (which also suppresses mpv's auto-selected
+                // subtitle tracks), so it is not duplicated here.
+                if was_idle && !core_idle {
+                    let _ = app.emit("mpv-playback-restart", true);
                 }
-            }
+                was_idle = core_idle;
 
-            let status = MpvStatus {
-                playing: !pause,
-                volume,
-                muted: mute,
-                position,
-                duration,
-                paused_for_cache,
-                core_idle,
-                eof_reached,
-                video_format,
-                video_track_id,
-            };
+                // Detect seek (jump in position larger than 2 seconds not accounted for by elapsed time)
+                if (position - last_position).abs() > 2.0 && !core_idle {
+                    let _ = app.emit("mpv-seek", true);
+                }
+                last_position = position;
 
-            let _ = app.emit("mpv-status", status);
+                // End-of-file & stream ended events
+                if eof_reached && !last_eof_reached {
+                    let _ = app.emit("mpv-end-file", json!({
+                        "reason": "eof",
+                        "position": position,
+                        "duration": duration,
+                    }));
+                    let _ = app.emit("mpv-stream-ended", ());
+                }
+                last_eof_reached = eof_reached;
+
+                // Timeshift / Live buffer updates
+                if let Ok(demuxer_cache) = mpv.get_property::<f64>("demuxer-cache-duration") {
+                    let cache_start: f64 = mpv.get_property("demuxer-cache-state/cache-start").unwrap_or(0.0);
+                    let cache_end: f64 = mpv.get_property("demuxer-cache-state/cache-end").unwrap_or(position + demuxer_cache);
+                    let cached_duration = (cache_end - cache_start).max(demuxer_cache);
+                    let behind_live = (cache_end - position).max(0.0);
+                    if cached_duration > 0.0 {
+                        let ts_state = json!({
+                            "cacheStart": cache_start,
+                            "cacheEnd": cache_end,
+                            "timePos": position,
+                            "behindLive": behind_live,
+                            "cachedDuration": cached_duration,
+                        });
+                        let _ = app.emit("timeshift-update", ts_state);
+                    }
+                }
+
+                let status = MpvStatus {
+                    playing: !pause,
+                    volume,
+                    muted: mute,
+                    position,
+                    duration,
+                    paused_for_cache,
+                    core_idle,
+                    eof_reached,
+                    video_format,
+                    video_track_id,
+                };
+
+                let _ = app.emit("mpv-status", status);
+            }).is_none() { break; }
         }
     });
 }
@@ -503,26 +555,33 @@ fn spawn_status_monitor<R: Runtime>(
 /// `Shutdown` event, which exits the drain early.
 fn spawn_log_capture<R: Runtime>(
     app: AppHandle<R>,
-    mpv: Arc<Mpv>,
+    mpv: Arc<SharedMpv>,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
     log_lines: Arc<Mutex<VecDeque<String>>>,
 ) {
     tauri::async_runtime::spawn(async move {
+        #[cfg(not(target_os = "android"))]
         let mut ec = EventContext::new(mpv.ctx);
         // Default verbosity matches the sidecar engine's --msg-level=all=warn;
         // mpv_set_verbose_logging raises it to "v" on demand.
         if let Ok(level) = std::ffi::CString::new("warn") {
-            unsafe {
+            with_raw_mpv(&mpv, |mpv| unsafe {
                 libmpv2_sys::mpv_request_log_messages(mpv.ctx.as_ptr(), level.as_ptr());
-            }
+            });
         }
         // The HTTP failure reported for the file that is currently loaded. Kept so
         // the same failure is announced once (mpv/ffmpeg can log the line several
         // times) and so the generic end-file error below can't replace it.
         let mut current_http_error: Option<String> = None;
 
-        while !shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+        let mut drain_events = |mpv: &Mpv, ec: &mut EventContext| {
+            #[cfg(target_os = "android")]
+            let mut processed = 0;
             while let Some(ev) = ec.wait_event(0.0) {
+                #[cfg(target_os = "android")]
+                {
+                    processed += 1;
+                }
                 match ev {
                     Ok(Event::LogMessage {
                         prefix,
@@ -607,7 +666,18 @@ fn spawn_log_capture<R: Runtime>(
                     Ok(Event::Shutdown) => break,
                     _ => {}
                 }
+                #[cfg(target_os = "android")]
+                if processed >= 128 { break; }
             }
+        };
+        while !shutdown.load(std::sync::atomic::Ordering::Relaxed) {
+            #[cfg(target_os = "android")]
+            if mpv.with_raw(|raw| {
+                let mut ec = EventContext::new(raw.ctx);
+                drain_events(raw, &mut ec);
+            }).is_none() { break; }
+            #[cfg(not(target_os = "android"))]
+            drain_events(&mpv, &mut ec);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });
@@ -623,9 +693,9 @@ pub async fn set_verbose_logging<R: Runtime>(app: &AppHandle<R>, enabled: bool) 
     if let Some(mpv) = mpv {
         let level = if enabled { "v" } else { "warn" };
         if let Ok(c) = std::ffi::CString::new(level) {
-            unsafe {
+            with_raw_mpv(&mpv, |mpv| unsafe {
                 libmpv2_sys::mpv_request_log_messages(mpv.ctx.as_ptr(), c.as_ptr());
-            }
+            });
         }
     }
     Ok(())
@@ -666,6 +736,8 @@ pub async fn load_file<R: Runtime>(app: &AppHandle<R>, url: String) -> Result<()
         let guard = state.mpv.lock().unwrap();
         guard.clone()
     };
+    #[cfg(target_os = "android")]
+    let mpv = mpv.filter(|session| session.is_active());
     let mpv = match mpv {
         Some(m) => m,
         None => {
@@ -1021,9 +1093,9 @@ pub async fn add_subtitle_file<R: Runtime>(
         }
         c_args.push(std::ptr::null());
 
-        let mut err = unsafe {
+        let mut err = with_raw_mpv(&mpv, |mpv| unsafe {
             libmpv2_sys::mpv_command(mpv.ctx.as_ptr(), c_args.as_mut_ptr() as *mut *const std::os::raw::c_char)
-        };
+        }).ok_or("Android libmpv session closed during sub-add")?;
         if err < 0 && title_c.is_some() {
             // Fallback: if mpv disliked the title/lang metadata, retry with just path and flag
             let mut fallback_args: Vec<*const std::os::raw::c_char> = vec![
@@ -1032,9 +1104,9 @@ pub async fn add_subtitle_file<R: Runtime>(
                 flag_c.as_ptr(),
                 std::ptr::null(),
             ];
-            err = unsafe {
+            err = with_raw_mpv(&mpv, |mpv| unsafe {
                 libmpv2_sys::mpv_command(mpv.ctx.as_ptr(), fallback_args.as_mut_ptr() as *mut *const std::os::raw::c_char)
-            };
+            }).ok_or("Android libmpv session closed during sub-add")?;
         }
         if err < 0 {
             return Err(format!("sub-add error: {}", err));
@@ -1313,6 +1385,14 @@ fn is_valid_mpv_hwnd(hwnd_raw: isize) -> bool {
 }
 
 pub async fn kill_mpv<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "android")]
+    let state = app.state::<MpvCoreState>();
+    #[cfg(target_os = "android")]
+    let _initialize = state.initialize.lock().await;
+    kill_mpv_inner(app).await;
+}
+
+async fn kill_mpv_inner<R: Runtime>(app: &AppHandle<R>) {
     let state = app.state::<MpvCoreState>();
     state.is_shutting_down.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = app.emit("mpv-ready", false);
@@ -1333,6 +1413,9 @@ pub async fn kill_mpv<R: Runtime>(app: &AppHandle<R>) {
     };
 
     if let Some(mpv) = prev {
+        #[cfg(target_os = "android")]
+        mpv.close();
+        #[cfg(not(target_os = "android"))]
         let _ = mpv.command("quit", &[]);
     }
 

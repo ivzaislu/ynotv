@@ -8,4 +8,6 @@ import android.view.Surface
 internal class NativeSurface {
     external fun attach(surface: Surface): Long
     external fun detach(generation: Long)
+    external fun isPlaybackBound(generation: Long): Boolean
+    external fun resize(generation: Long, width: Int, height: Int): Boolean
 }

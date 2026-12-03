@@ -1,6 +1,15 @@
-//! Compile the production JNI bridge without the desktop bootstrap or a native player.
-//! This verifies types only; it does not load a JVM, libmpv, or an Android app.
+//! Compile production JNI and Android player ownership with the real libmpv2 API.
+//! This verifies types only; it does not link/load native libmpv, a JVM or an Android app.
 extern crate self as tauri_plugin_android_tv;
+#[path = "../../packages/app/src-tauri/src/android_options.rs"]
+pub mod android_options;
+
+#[path = "../../packages/app/src-tauri/src/android_mpv.rs"]
+pub mod android_mpv;
+#[path = "../../plugins/tauri-plugin-android-tv/src/revocable.rs"]
+pub mod revocable;
+#[path = "../../plugins/tauri-plugin-android-tv/src/surface_registry.rs"]
+pub mod surface_registry;
 
 #[path = "../../packages/app/src-tauri/src/android_jni.rs"]
 mod android_jni;

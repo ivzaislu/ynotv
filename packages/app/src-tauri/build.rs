@@ -20,6 +20,9 @@ fn main() {
         assert!(dir.join("libmpv.so").is_file(),
             "Missing Android libmpv: {}. See docs/android-tv.md; desktop DLLs cannot be used.",
             dir.join("libmpv.so").display());
+        assert!(dir.join("libavcodec.so").is_file(),
+            "Missing {}: Android JavaVM registration requires shared FFmpeg libavcodec.",
+            dir.join("libavcodec.so").display());
         println!("cargo:rustc-link-search=native={}", dir.display());
         println!("cargo:rerun-if-changed={}", dir.display());
     }

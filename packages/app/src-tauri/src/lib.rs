@@ -6,6 +6,10 @@ use std::collections::HashMap;
 
 #[cfg(target_os = "android")]
 mod android_jni;
+#[cfg(target_os = "android")]
+mod android_mpv;
+#[cfg(target_os = "android")]
+mod android_options;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;

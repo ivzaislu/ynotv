@@ -42,8 +42,8 @@ class AndroidTvPlugin(private val activity: Activity) : Plugin(activity), Surfac
             result.put("isTelevision", activity.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK))
             result.put("sdkInt", Build.VERSION.SDK_INT)
             result.put("surfaceReady", surfaceReady)
-            // False until ANativeWindow + shared libmpv integration is implemented.
-            result.put("playbackConnected", false)
+            // Reports an initialized native binding, not successful video decoding.
+            result.put("playbackConnected", surfaceGeneration != 0L && nativeSurface.isPlaybackBound(surfaceGeneration))
             invoke.resolve(result)
         }
     }
@@ -51,41 +51,51 @@ class AndroidTvPlugin(private val activity: Activity) : Plugin(activity), Surfac
     @Command
     fun prepareSurface(invoke: Invoke) {
         val geometry = invoke.parseArgs(SurfaceGeometry::class.java)
+        activity.runOnUiThread { prepareSurfaceOnUiThread(invoke, geometry) }
+    }
+
+    @Command
+    fun ensureSurface(invoke: Invoke) {
         activity.runOnUiThread {
-            val web = webView
-            val parent = web?.parent as? ViewGroup
-            if (web == null || parent == null) {
-                invoke.reject("Android WebView is not attached")
-                return@runOnUiThread
-            }
-            val rect = try {
-                resolveSurfaceRect(geometry.x, geometry.y, geometry.width, geometry.height, web.width, web.height)
-            } catch (error: IllegalArgumentException) {
-                invoke.reject(error.message)
-                return@runOnUiThread
-            }
-            var video = videoView
-            if (video == null) {
-                originalBackground = web.background
-                video = SurfaceView(activity)
-                video.isFocusable = false
-                video.isClickable = false
-                video.holder.addCallback(this)
-                // Below the existing WebView: original React overlays remain on top.
-                parent.addView(video, parent.indexOfChild(web), ViewGroup.LayoutParams(rect.width, rect.height))
-                videoView = video
-                // Replace, rather than mutate, the original Drawable so release restores it.
-                web.background = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-            }
-            video.layoutParams = video.layoutParams.apply {
-                width = rect.width
-                height = rect.height
-            }
-            video.x = web.x + rect.x
-            video.y = web.y + rect.y
-            // Acknowledges view creation, not Surface readiness or playback.
-            invoke.resolve()
+            if (videoView != null) invoke.resolve()
+            else prepareSurfaceOnUiThread(invoke, SurfaceGeometry())
         }
+    }
+
+    private fun prepareSurfaceOnUiThread(invoke: Invoke, geometry: SurfaceGeometry) {
+        val web = webView
+        val parent = web?.parent as? ViewGroup
+        if (web == null || parent == null) {
+            invoke.reject("Android WebView is not attached")
+            return
+        }
+        val rect = try {
+            resolveSurfaceRect(geometry.x, geometry.y, geometry.width, geometry.height, web.width, web.height)
+        } catch (error: IllegalArgumentException) {
+            invoke.reject(error.message)
+            return
+        }
+        var video = videoView
+        if (video == null) {
+            originalBackground = web.background
+            video = SurfaceView(activity)
+            video.isFocusable = false
+            video.isClickable = false
+            video.holder.addCallback(this)
+            // Below the existing WebView: original React overlays remain on top.
+            parent.addView(video, parent.indexOfChild(web), ViewGroup.LayoutParams(rect.width, rect.height))
+            videoView = video
+            // Replace, rather than mutate, the original Drawable so release restores it.
+            web.background = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+        }
+        video.layoutParams = video.layoutParams.apply {
+            width = rect.width
+            height = rect.height
+        }
+        video.x = web.x + rect.x
+        video.y = web.y + rect.y
+        // Acknowledges view creation, not Surface readiness or playback.
+        invoke.resolve()
     }
 
     @Command
@@ -130,6 +140,7 @@ class AndroidTvPlugin(private val activity: Activity) : Plugin(activity), Surfac
     }
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         surfaceReady = surfaceGeneration != 0L && holder.surface.isValid
+        if (surfaceReady && width > 0 && height > 0) nativeSurface.resize(surfaceGeneration, width, height)
     }
     override fun surfaceDestroyed(holder: SurfaceHolder) { detachNativeSurface() }
 }

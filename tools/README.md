@@ -26,15 +26,18 @@
     rustup target add aarch64-linux-android
     cargo check --manifest-path tools/android-jni-check/Cargo.toml --target aarch64-linux-android --locked
 
-Проект импортирует production JNI exports и реестр Surface через path. Tauri bootstrap,
-libmpv linking и JVM runtime сюда не входят. Это проверка Rust-типов Android-кода.
+Проект импортирует production JNI exports, AndroidMpv и реестр Surface через path,
+проверяя типы с настоящим libmpv2 API. Tauri bootstrap, весь mpv_core, native libmpv
+linking и JVM runtime сюда не входят. Это проверка Rust-типов Android-кода.
 На Windows нужен исправный host Rust linker для proc macros даже при Android target.
 Полный backend проверяется отдельно после подготовки toolchain/native dependencies.
 
 ## Тесты владения Surface без Android/JVM
 
-    rustc --edition 2021 --test plugins/tauri-plugin-android-tv/src/surface_slot.rs -o <рабочий каталог>/surface-slot-tests.exe
-    <рабочий каталог>/surface-slot-tests.exe
+    rustc --edition 2021 --test tools/android-lifecycle-check.rs -o <рабочий каталог>/android-lifecycle-tests.exe
+    <рабочий каталог>/android-lifecycle-tests.exe
 
-На Linux/macOS расширение .exe не требуется. Пять тестов проверяют освобождение ссылок,
-отзыв lease и callback от старой Activity. Действительная Android Surface здесь не создаётся.
+На Linux/macOS расширение .exe не требуется. 19 тестов проверяют освобождение ссылок,
+отзыв lease, закрытие во время активных вызовов, concurrent close, callback acknowledgement,
+изменение размеров и защиту embedding options. Действительные Android Surface/libmpv
+здесь не создаются; модули production подключаются без копирования реализации.

@@ -3,8 +3,68 @@
 База: main, коммит 6ebb41cb755fc1ecfd47fe4ef54369469429e8c8. Работа ведётся в android-tv.
 Это исходники незавершённого порта. APK не собирался;
 команды сборки APK, Gradle assemble и tauri android build/dev не запускались.
-Второй этап добавил JNI Surface transport и отдельные проверки Android-библиотеки;
-это не подтверждает работоспособность всего приложения.
+Третий этап добавил исходный путь инициализации Android libmpv и синхронное владение
+сессией. Реальное воспроизведение и работоспособность всего приложения не подтверждены.
+
+## Третий этап: основная сессия libmpv
+
+- Добавлен AndroidMpv, использующий тот же libmpv2 4.1.0/libmpv2-sys 4.0.1 и общий
+  mpv_core. Отдельный Kotlin-плеер не создаётся. Android-вызовы load/play/pause/seek,
+  свойства, треки, субтитры, логи и события остаются в исходном общем коде.
+- Перед инициализацией передаётся JavaVM в FFmpeg av_jni_set_java_vm. В wid передаётся
+  GlobalRef android.view.Surface; выбран GPU/OpenGL Android/EGL output. Субтитры/OSD
+  не отключаются ради прямого decoder output. Базовый hwdec=mediacodec-copy допускает
+  переопределение исходными пользовательскими параметрами.
+- vo/gpu-api/gpu-context/wid/force-window задаются после пользовательских параметров.
+  Их изменение через generic set_property, включая options/ и file-local-options/,
+  блокируется только на Android. android-surface-size принадлежит нативной геометрии.
+  Остальные mpv-свойства не блокируются этой политикой.
+- Инициализация запрашивает SurfaceView без сброса существующего preview rectangle,
+  затем ждёт callback Surface максимум две секунды. Одновременные init/kill на Android
+  сериализованы отдельным mutex. Прежняя desktop-регистрация и выбор движка сохранены.
+- Android владеет Mpv через Revocable<BoundResource<Mpv, SurfaceLease>>.
+  SurfaceDestroyed/замена Surface ждут завершения активного native-вызова,
+  синхронного Mpv::drop (mpv_terminate_destroy) и сообщения mpv-ready=false.
+  Затем отзывается Surface lease. Одновременные close ждут одного завершения.
+  Callback закрытия вызывается один раз и освобождает захваченный AppHandle.
+- В Android-мониторах отдельный постоянный shutdown-флаг каждой сессии. Raw event
+  context и C API используются только под gate; после закрытия старой сессии их
+  нельзя возобновить сбросом общего флага. Drain ограничен 128 событиями на проход,
+  чтобы непрерывные логи не удерживали gate бесконечно; события за лимитом не извлекаются.
+- surfaceChanged передаёт размер через JNI в android-surface-size. Размер кешируется
+  до bind; устаревшие callbacks не меняют новую сессию. environment.playbackConnected
+  сообщает наличие активного native binding, а не факт декодирования или показа кадра.
+- Ошибки критических опций не дают mpv-ready=true. Учтена особенность libmpv2 4.1.0:
+  Err из initializer closure не освобождает созданный handle. В Android option errors
+  записываются, после завершения construction объект сразу уничтожается без публикации.
+
+### Проверки третьего этапа и пределы результата
+
+- 19 Rust-тестов production-модулей владения/registry/option policy прошли, включая
+  concurrent close, callback acknowledgement, stale detach/resize и ошибку factory.
+  Это тесты протокола владения с обычными Rust-ресурсами; реальный libmpv не запускался.
+- Android target cargo check tools/android-jni-check --locked прошёл с реальными
+  JNI exports, AndroidMpv, native registry и libmpv2 API. Проверка не выполняет native
+  linking, Tauri bootstrap и компиляцию всего mpv_core внутри приложения.
+- Kotlin plugin скомпилирован против Android/Tauri API; 4 JVM-теста и библиотечный
+  manifest task прошли. JVM descriptors новых native-методов проверены через javap.
+- 3 ELF preflight-теста прошли; теперь обязательно наличие libmpv.so и libavcodec.so.
+- React/CSS/темы и core/local-adapter TypeScript не менялись. Windows runtime,
+  декодирование, рендеринг, аппаратное ускорение, звук, настоящий EGL resize и lifecycle
+  на устройстве ещё не проверены. APK-команды не запускались.
+
+Текущий supply contract требует libmpv, собранный с Android/EGL и использующий ту же
+shared libavcodec.so, в которой вызывается av_jni_set_java_vm. Набор из libmpv со
+статическим FFmpeg и посторонней libavcodec этому контракту не соответствует.
+Нужны экспорт av_jni_set_java_vm, все DT_NEEDED зависимости, совместимые версии/API,
+лицензии и проверяемое происхождение. ELF preflight пока не доказывает эти свойства.
+
+Оставшиеся ограничения: NDK/native-библиотек нет; полной Android-компиляции приложения
+нет; bootstrap содержит desktop API и зависимости; multiview/PiP/DVR/audio focus/
+MediaSession/контроллеры ещё не адаптированы полностью. Автовосстановление текущего URL
+после OS Surface recreation отдельно не реализовано: закрытая сессия пересоздаётся при
+следующем load через общий путь. Синхронный mpv_terminate_destroy в Surface callback
+нужно измерить на реальном устройстве на задержки/ANR. Полный паритет пока не достигнут.
 
 ## Второй этап: JNI и платформенные границы
 
@@ -14,7 +74,7 @@
 - SurfaceSlot отзывает lease при замене/уничтожении поверхности. Запоздалый detach
   старой Activity не затрагивает новую Surface. GlobalRef остаётся живой до удаления
   последней Rust lease. Это владение Java-ссылкой, а не гарантия действительности
-  Android Surface: синхронизация остановки VO перед surfaceDestroyed ещё нужна.
+  Android Surface. На третьем этапе добавлен синхронный consumer teardown, описанный выше.
 - Существующие mpv_set_geometry/mpv_sync_window на Android вызывают нативное
   изменение SurfaceView, включая исходный fullscreen sentinel width=height=0.
   Проверяются границы WebView и переполнение. React/CSS не менялись.
@@ -64,7 +124,7 @@ JDK 17, Android Studio и SDK найдены вне PATH; Rust 1.93 устано
 
 1. Атрибут mobile_entry_point перенесён со структуры ExternalPlayerState на функцию run.
 2. Android получает только libmpv-путь выбора движка, независимо от сохранённой desktop-настройки sidecar.
-   Это выбор будущего пути, не подключение воспроизведения.
+   На третьем этапе добавлен путь AndroidMpv, без подтверждения воспроизведения.
 3. Android-конфигурация исключает desktop externalBin (mpv/ffmpeg/yt-dlp) и артефакты updater.
    Это предотвращает упаковку desktop-бинарников; Android-реализации FFmpeg и yt-dlp ещё нужны.
 4. Добавлен отдельный Android-only Tauri plugin с Kotlin-мостом:
@@ -72,7 +132,7 @@ JDK 17, Android Studio и SDK найдены вне PATH; Rust 1.93 устано
    Capability ограничена Android и окном main.
 5. SurfaceView создаётся под существующим WebView, не перехватывает фокус/клики,
    проверяет физические координаты, отслеживает готовность Surface и освобождает view.
-   environment всегда возвращает playbackConnected=false до реализации libmpv-соединения.
+   На третьем этапе environment сообщает состояние native binding; это не подтверждение показа кадра.
    На втором этапе штатные geometry-команды подключены к этому мосту.
 6. Manifest библиотеки предназначен для merger в будущий generated app:
    INTERNET, LEANBACK_LAUNCHER, leanback required, touchscreen optional,
@@ -147,21 +207,20 @@ Preflight проверяет только ELF class/endian/type/machine всех
 Он не проверяет экспорт API, DT_NEEDED closure, минимальный API, 16 KB page alignment,
 поддержку кодеков, аппаратное декодирование и воспроизведение. Это обязательные будущие проверки.
 
-Реализация после получения проверенных библиотек:
+Дальнейшая проверка и работа после получения проверенных библиотек:
 
 1. JNI transport Surface -> Rust GlobalRef уже реализован. libmpv принимает в wid именно
    jobject android.view.Surface, а не ANativeWindow*. По upstream mpv 0.41.0
    ANativeWindow_fromSurface/release выполняет сам Android VO внутри mpv.
-   До инициализации надо зарегистрировать JavaVM через FFmpeg av_jni_set_java_vm
-   (и app context, если его требует выбранная версия). На surfaceDestroyed playback/VO
-   должен синхронно остановить использование поверхности; один GlobalRef этого не обеспечивает.
-2. Проверить поддерживаемый Android output libmpv, связать surface с общим MpvCoreState,
-   защитить платформенные vo/gpu-context/wid от desktop custom args.
-   Не создавать второй независимый Kotlin-плеер.
-3. Перенаправить существующие mpv команды и события на общий backend:
+   Регистрация JavaVM через FFmpeg av_jni_set_java_vm и синхронный teardown уже есть
+   в исходниках третьего этапа; проверить их на реальных библиотеках. Дополнить app context,
+   если его требует выбранная версия FFmpeg.
+2. Проверить реализованные Android/EGL output и binding к общему MpvCoreState,
+   включая защиту embedding options от desktop custom args.
+3. Проверить перенаправление команд и событий общего backend на Android:
    загрузка, pause/resume, seek, audio/subtitle tracks, свойства, статистика, логи.
-4. Подключить исходную геометрию UI, преобразовав CSS pixels в physical pixels;
-   добавить подтверждения surface creation/destruction, lifecycle, audio focus и MediaSession.
+4. Проверить исходную физическую геометрию UI и EGL resize на устройстве;
+   добавить восстановление текущего URL при Surface recreation, audio focus и MediaSession.
 5. Реализовать multiview/PiP/DVR и остальные функции; проверить все настройки mpv и интеграции.
 6. После разрешения на APK-сборку проверить на Android TV устройствах и отдельно Windows.
    Сверить экраны и поведение с оригиналом; одни unit-тесты паритет не доказывают.
@@ -184,3 +243,4 @@ Preflight проверяет только ELF class/endian/type/machine всех
 - [Android TV manifest](https://developer.android.com/training/tv/get-started/create)
 - [mpv 0.41.0 Android VO: wid = jobject Surface](https://github.com/mpv-player/mpv/blob/v0.41.0/video/out/android_common.c)
 - [mpv 0.41.0 JavaVM integration](https://github.com/mpv-player/mpv/blob/v0.41.0/misc/jni.c)
+- [mpv-android JavaVM registration](https://github.com/mpv-android/mpv-android/blob/master/app/src/main/jni/main.cpp)

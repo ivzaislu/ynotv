@@ -27,7 +27,9 @@ export async function validateNativeDirectory(root, abi) {
   if (!androidAbis[abi]) throw new Error('Unsupported Android ABI: ' + abi);
   const directory = path.join(root, abi);
   const entries = await readdir(directory);
-  if (!entries.includes('libmpv.so')) throw new Error('Missing ' + path.join(directory, 'libmpv.so'));
+  for (const required of ['libmpv.so', 'libavcodec.so']) {
+    if (!entries.includes(required)) throw new Error('Missing ' + path.join(directory, required));
+  }
   const libraries = entries.filter(name => name.endsWith('.so'));
   for (const name of libraries) {
     try { validateElf(await readFile(path.join(directory, name)), abi); }
