@@ -12,6 +12,7 @@ links = "tauri-plugin-android-tv"
 [dependencies]
 tauri = { version = "2.10.0" }
 serde = { version = "1", features = ["derive"] }
+jni = "0.21"
 
 [build-dependencies]
 tauri-plugin = { version = "2.5.3", features = ["build"] }

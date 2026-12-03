@@ -4,6 +4,9 @@ use log::{debug, info, warn, error};
 use std::sync::{Arc, Mutex};
 use std::collections::HashMap;
 
+#[cfg(target_os = "android")]
+mod android_jni;
+
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
@@ -2036,13 +2039,8 @@ async fn mpv_get_property<R: Runtime>(app: AppHandle<R>, name: String) -> Result
 
 #[tauri::command]
 async fn mpv_sync_window<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
-    let window = app.get_window("main").ok_or("Main window not found")?;
-    let pos = window.outer_position().map_err(|e| e.to_string())?;
-    let size = window.outer_size().map_err(|e| e.to_string())?;
-    
     #[cfg(target_os = "macos")]
     {
-        let _ = (pos, size);
         mpv_core::sync_window(&app).await
     }
     #[cfg(target_os = "windows")]
@@ -2050,12 +2048,14 @@ async fn mpv_sync_window<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
         if get_player_engine(&app).await == PlayerEngine::LibMpv {
             mpv_core::sync_window(&app).await
         } else {
+            let window = app.get_window("main").ok_or("Main window not found")?;
+            let pos = window.outer_position().map_err(|e| e.to_string())?;
+            let size = window.outer_size().map_err(|e| e.to_string())?;
             mpv_windows::sync_window(&app, pos.x, pos.y, size.width, size.height).await
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (pos, size);
         mpv_core::sync_window(&app).await
     }
 }
@@ -5461,7 +5461,7 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_android_tv::init());
 
-    builder
+    let builder = builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -5483,11 +5483,14 @@ pub fn run() {
             .target(tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
                 file_name: Some("ynotv".into())
             }))
-            .build())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
-        // Manage platform-specific MPV state
-        .manage(MpvState::new())
+            .build());
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let builder = builder.plugin(tauri_plugin_process::init());
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    let builder = builder.manage(MpvState::new());
+
+    builder
         .manage(MpvCoreState::new())
         .manage(audio_capture::AudioCaptureState::new())
         .manage(std::sync::Arc::new(cast::CastManager::new()))
@@ -5885,7 +5888,9 @@ pub fn run() {
             open_file_location,
             open_log_folder,
             // Tray / minimize-to-tray commands
+            #[cfg(desktop)]
             tray::set_minimize_to_tray,
+            #[cfg(desktop)]
             tray::set_launch_at_startup,
             // TVMaze / TV Calendar commands
             search_tvmaze,

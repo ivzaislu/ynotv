@@ -1,8 +1,56 @@
-# Android TV: первый этап портирования
+# Android TV: состояние портирования
 
 База: main, коммит 6ebb41cb755fc1ecfd47fe4ef54369469429e8c8. Работа ведётся в android-tv.
-Это исходники первого этапа, а не работающий Android-порт. APK не собирался;
+Это исходники незавершённого порта. APK не собирался;
 команды сборки APK, Gradle assemble и tauri android build/dev не запускались.
+Второй этап добавил JNI Surface transport и отдельные проверки Android-библиотеки;
+это не подтверждает работоспособность всего приложения.
+
+## Второй этап: JNI и платформенные границы
+
+- Добавлены настоящие JNI exports в application cdylib и Kotlin NativeSurface.
+  Java Surface проверяется на тип/isValid и сохраняется как GlobalRef вместе с JavaVM.
+  Через JNI передаётся только номер поколения; указатели не попадают в JavaScript.
+- SurfaceSlot отзывает lease при замене/уничтожении поверхности. Запоздалый detach
+  старой Activity не затрагивает новую Surface. GlobalRef остаётся живой до удаления
+  последней Rust lease. Это владение Java-ссылкой, а не гарантия действительности
+  Android Surface: синхронизация остановки VO перед surfaceDestroyed ещё нужна.
+- Существующие mpv_set_geometry/mpv_sync_window на Android вызывают нативное
+  изменение SurfaceView, включая исходный fullscreen sentinel width=height=0.
+  Проверяются границы WebView и переполнение. React/CSS не менялись.
+- MpvState регистрируется только на Windows/macOS. Updater dependency, feature
+  tray-icon, updater permission и tray commands изолированы от мобильной платформы.
+  Desktop updater остаётся зарегистрированным в исходном порядке.
+  Android-обновления и фоновые сервисы ещё требуют собственной реализации.
+- Общая mpv_sync_window больше не требует desktop outer_position/outer_size:
+  эти координаты запрашиваются только Windows sidecar-путём.
+- Consumer ProGuard rules сохраняют JNI-имена и классы, используемые через reflection.
+- Добавлены независимые проверочные проекты без Android application module:
+  tools/android-kotlin-check и tools/android-jni-check.
+
+### Проверки второго этапа
+
+1. Cargo fetch --locked для Android — успешно. Основной Cargo.lock обновлён самим
+   Cargo только для прямых JNI-зависимостей; версии библиотек не обновлялись.
+2. Реальный Kotlin plugin с Android SDK 36 и исходниками Tauri 2.10.2 из Cargo.lock
+   скомпилирован (compileDebugKotlin). Библиотечный processDebugManifest прошёл.
+   Это manifest библиотеки, не итоговый manifest приложения.
+3. tools/android-jni-check: cargo check --target aarch64-linux-android --locked —
+   успешно. Проверяются настоящие native_surface.rs, surface_slot.rs и android_jni.rs,
+   без копирования их реализации. Проверка не включает Tauri bootstrap и libmpv.
+4. Пять Rust-тестов SurfaceSlot прошли: stale detach, отложенное освобождение,
+   отзыв при удалении реестра, переполнение поколения и передача lease другому потоку.
+5. Четыре Kotlin/JVM-теста геометрии прошли (testDebugUnitTest): fullscreen/resize,
+   preview coordinates, нулевой размер/отсутствие layout, выход за границы/переполнение.
+   Суммарные desktop permissions после разделения capabilities совпадают с main.
+6. Kotlin/JNI runtime, загрузка native symbols, R8, плеер, Windows runtime,
+   Android app manifest merger и визуальный паритет ещё не проверены.
+
+Полный cargo check Tauri plugin на этой Windows-среде остановился на host-инструментах
+GNU linking/dlltool. Это ограничение проверки, а не доказанная ошибка Android-кода.
+NDK и проверенные Android libmpv/FFmpeg по-прежнему отсутствуют.
+JDK 17, Android Studio и SDK найдены вне PATH; Rust 1.93 установлен локально в рабочий
+каталог без изменения системного PATH. Глобальные настройки toolchain не менялись.
 
 ## Неизменяемые требования
 
@@ -25,7 +73,7 @@
 5. SurfaceView создаётся под существующим WebView, не перехватывает фокус/клики,
    проверяет физические координаты, отслеживает готовность Surface и освобождает view.
    environment всегда возвращает playbackConnected=false до реализации libmpv-соединения.
-   Интерфейс пока не вызывает эти команды автоматически.
+   На втором этапе штатные geometry-команды подключены к этому мосту.
 6. Manifest библиотеки предназначен для merger в будущий generated app:
    INTERNET, LEANBACK_LAUNCHER, leanback required, touchscreen optional,
    com.ynotv.app.MainActivity и предварительный launcher banner из оригинальной иконки.
@@ -50,16 +98,16 @@
 | Системные функции | tray, updater, Discord IPC, audio_capture, отдельные окна | Платформенные адаптеры и Android lifecycle; не заглушки с ложным успехом |
 | Cast/remote | rust_cast (локальная patch), mdns-sd, Axum/WebSocket | LAN permissions/multicast, foreground/background lifecycle |
 
-Известные исходные блокеры компиляции Android: MpvState импортируется только для
-Windows/macOS, но используется безусловно; desktop window/tray команды присутствуют
-в общей регистрации; updater и desktop-oriented зависимости/модули ещё не изолированы.
-Этот этап не решает их подстановкой пустых реализаций. Перенос всего bootstrap и команд
-нужен перед первой полноценной проверкой Android Rust-кода.
+Оставшиеся блокеры полного Android backend: desktop window API в общем bootstrap,
+gilrs/XInput и raw HID, отдельные окна плеера/Jellyfin, Discord и другие desktop-oriented
+модули. State/tray/updater-границы исправлены на втором этапе, но весь bootstrap
+ещё не перенесён. Ошибки не скрываются подстановкой пустых успешных реализаций.
 
 ## Генерация Android app без APK
 
-На этой машине отсутствуют Cargo/rustc/rustup и Java в PATH; Tauri также не обнаружил
-Windows MSVC Build Tools. Штатный android init остановился на cargo metadata.
+Первоначально Cargo/rustc/rustup и Java не были доступны в PATH; Tauri также не обнаружил
+Windows MSVC Build Tools. На втором этапе установлен локальный Rust, найдены JDK/SDK.
+Повторный штатный android init остановился на отсутствии NDK.
 Поэтому packages/app/src-tauri/gen/android пока не сгенерирован. Проверенный в Git
 Android scaffolding сейчас состоит из настоящего Tauri library plugin, manifest,
 resources, Gradle-конфигурации и app config; полного generated app ещё нет.
@@ -101,9 +149,12 @@ Preflight проверяет только ELF class/endian/type/machine всех
 
 Реализация после получения проверенных библиотек:
 
-1. JNI передаёт Surface в Rust; ANativeWindow_fromSurface получает собственную ссылку.
-   Указатель не передаётся через JavaScript/JSON. На surfaceDestroyed playback/VO останавливается
-   до ANativeWindow_release. Recreate и Activity teardown должны быть сериализованы.
+1. JNI transport Surface -> Rust GlobalRef уже реализован. libmpv принимает в wid именно
+   jobject android.view.Surface, а не ANativeWindow*. По upstream mpv 0.41.0
+   ANativeWindow_fromSurface/release выполняет сам Android VO внутри mpv.
+   До инициализации надо зарегистрировать JavaVM через FFmpeg av_jni_set_java_vm
+   (и app context, если его требует выбранная версия). На surfaceDestroyed playback/VO
+   должен синхронно остановить использование поверхности; один GlobalRef этого не обеспечивает.
 2. Проверить поддерживаемый Android output libmpv, связать surface с общим MpvCoreState,
    защитить платформенные vo/gpu-context/wid от desktop custom args.
    Не создавать второй независимый Kotlin-плеер.
@@ -115,7 +166,7 @@ Preflight проверяет только ELF class/endian/type/machine всех
 6. После разрешения на APK-сборку проверить на Android TV устройствах и отдельно Windows.
    Сверить экраны и поведение с оригиналом; одни unit-тесты паритет не доказывают.
 
-## Выполненные проверки
+## Проверки первого этапа
 
 - TypeScript: node node_modules/typescript/bin/tsc --noEmit -p packages/ui/tsconfig.json — успешно.
 - Исходный Vitest набор UI: 90 файлов, 1233 теста — успешно.
@@ -123,11 +174,13 @@ Preflight проверяет только ELF class/endian/type/machine всех
 - android:init — ожидаемый отказ из-за отсутствия Cargo.
 - android:check-native — ожидаемый отказ из-за отсутствия Android libmpv.
 - Rust/Kotlin compile, Gradle, manifest merger, Android runtime, визуальный паритет
-  и Windows runtime не проверены. Cargo.lock дополнен локальной зависимостью вручную:
-  разрешение Cargo --locked ещё нужно проверить на машине с Rust.
+  и Windows runtime на первом этапе не проверялись. Последующие проверки Rust/Kotlin
+  и Cargo --locked описаны выше; полноценная компиляция приложения пока не подтверждена.
 
 ## Официальные ориентиры
 
 - [Tauri mobile plugins](https://v2.tauri.app/develop/plugins/develop-mobile/)
 - [Tauri Plugin lifecycle API, v2.10.0](https://github.com/tauri-apps/tauri/blob/tauri-v2.10.0/crates/tauri/mobile/android/src/main/java/app/tauri/plugin/Plugin.kt)
 - [Android TV manifest](https://developer.android.com/training/tv/get-started/create)
+- [mpv 0.41.0 Android VO: wid = jobject Surface](https://github.com/mpv-player/mpv/blob/v0.41.0/video/out/android_common.c)
+- [mpv 0.41.0 JavaVM integration](https://github.com/mpv-player/mpv/blob/v0.41.0/misc/jni.c)

@@ -1,0 +1,11 @@
+[package]
+name = "ynotv-android-jni-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+jni = "=0.21.1"

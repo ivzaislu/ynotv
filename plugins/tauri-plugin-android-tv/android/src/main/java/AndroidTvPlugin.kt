@@ -30,6 +30,8 @@ class AndroidTvPlugin(private val activity: Activity) : Plugin(activity), Surfac
     private var videoView: SurfaceView? = null
     private var originalBackground: android.graphics.drawable.Drawable? = null
     private var surfaceReady = false
+    private val nativeSurface = NativeSurface()
+    private var surfaceGeneration = 0L
 
     override fun load(webView: WebView) { this.webView = webView }
 
@@ -56,10 +58,10 @@ class AndroidTvPlugin(private val activity: Activity) : Plugin(activity), Surfac
                 invoke.reject("Android WebView is not attached")
                 return@runOnUiThread
             }
-            if (geometry.x < 0 || geometry.y < 0 || geometry.width <= 0 || geometry.height <= 0 ||
-                geometry.x.toLong() + geometry.width > web.width.toLong() ||
-                geometry.y.toLong() + geometry.height > web.height.toLong()) {
-                invoke.reject("Surface geometry must fit within the laid-out WebView (physical pixels)")
+            val rect = try {
+                resolveSurfaceRect(geometry.x, geometry.y, geometry.width, geometry.height, web.width, web.height)
+            } catch (error: IllegalArgumentException) {
+                invoke.reject(error.message)
                 return@runOnUiThread
             }
             var video = videoView
@@ -70,17 +72,17 @@ class AndroidTvPlugin(private val activity: Activity) : Plugin(activity), Surfac
                 video.isClickable = false
                 video.holder.addCallback(this)
                 // Below the existing WebView: original React overlays remain on top.
-                parent.addView(video, parent.indexOfChild(web), ViewGroup.LayoutParams(geometry.width, geometry.height))
+                parent.addView(video, parent.indexOfChild(web), ViewGroup.LayoutParams(rect.width, rect.height))
                 videoView = video
                 // Replace, rather than mutate, the original Drawable so release restores it.
                 web.background = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
             }
             video.layoutParams = video.layoutParams.apply {
-                width = geometry.width
-                height = geometry.height
+                width = rect.width
+                height = rect.height
             }
-            video.x = web.x + geometry.x
-            video.y = web.y + geometry.y
+            video.x = web.x + rect.x
+            video.y = web.y + rect.y
             // Acknowledges view creation, not Surface readiness or playback.
             invoke.resolve()
         }
@@ -95,6 +97,7 @@ class AndroidTvPlugin(private val activity: Activity) : Plugin(activity), Surfac
     }
 
     private fun releaseVideoView() {
+        detachNativeSurface()
         videoView?.let { video ->
             video.holder.removeCallback(this)
             (video.parent as? ViewGroup)?.removeView(video)
@@ -110,9 +113,23 @@ class AndroidTvPlugin(private val activity: Activity) : Plugin(activity), Surfac
         webView = null
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) { surfaceReady = holder.surface.isValid }
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        surfaceReady = holder.surface.isValid
+    private fun detachNativeSurface() {
+        if (surfaceGeneration != 0L) {
+            nativeSurface.detach(surfaceGeneration)
+            surfaceGeneration = 0L
+        }
+        surfaceReady = false
     }
-    override fun surfaceDestroyed(holder: SurfaceHolder) { surfaceReady = false }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        detachNativeSurface()
+        if (holder.surface.isValid) {
+            surfaceGeneration = nativeSurface.attach(holder.surface)
+            surfaceReady = surfaceGeneration != 0L
+        }
+    }
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        surfaceReady = surfaceGeneration != 0L && holder.surface.isValid
+    }
+    override fun surfaceDestroyed(holder: SurfaceHolder) { detachNativeSurface() }
 }

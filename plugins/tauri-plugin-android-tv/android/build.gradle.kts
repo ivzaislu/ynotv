@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         minSdk = 24
-
+        consumerProguardFiles("consumer-rules.pro")
     }
 
     sourceSets["main"].jniLibs.srcDir(
@@ -35,6 +35,6 @@ android {
 }
 
 dependencies {
-
     implementation(project(":tauri-android"))
+    testImplementation("junit:junit:4.13.2")
 }

@@ -5781,6 +5781,7 @@ dependencies = [
 name = "tauri-plugin-android-tv"
 version = "0.1.0"
 dependencies = [
+ "jni",
  "serde",
  "tauri",
  "tauri-plugin",
@@ -7877,6 +7878,7 @@ dependencies = [
  "futures-util",
  "gilrs",
  "hidapi",
+ "jni",
  "keyring",
  "libc",
  "libmpv2",

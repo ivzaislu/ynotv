@@ -1,0 +1,7 @@
+{
+  "identifier": "desktop-services",
+  "description": "Desktop updater access; Android updates need a separate platform implementation",
+  "platforms": ["windows", "linux", "macOS"],
+  "windows": ["main", "local:*", "jellyfin", "jellyfin-embed"],
+  "permissions": ["updater:default"]
+}

@@ -1163,6 +1163,8 @@ pub async fn toggle_stats<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> 
 }
 
 pub async fn sync_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    tauri_plugin_android_tv::set_geometry(app, 0, 0, 0, 0)?;
     #[cfg(target_os = "macos")]
     {
         if let Some(window) = app.get_window("main") {
@@ -1196,6 +1198,8 @@ pub async fn set_geometry<R: Runtime>(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    tauri_plugin_android_tv::set_geometry(app, x, y, width, height)?;
     #[cfg(target_os = "macos")]
     {
         if let Some(window) = app.get_window("main") {
