@@ -5778,6 +5778,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-android-tv"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tauri",
+ "tauri-plugin",
+]
+
+[[package]]
 name = "tauri-plugin-dialog"
 version = "2.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7895,6 +7904,7 @@ dependencies = [
  "sysinfo",
  "tauri",
  "tauri-build",
+ "tauri-plugin-android-tv",
  "tauri-plugin-dialog",
  "tauri-plugin-fs",
  "tauri-plugin-http",

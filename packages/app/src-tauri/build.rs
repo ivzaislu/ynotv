@@ -4,6 +4,26 @@ fn main() {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
+    if target_os == "android" {
+        println!("cargo:rerun-if-env-changed=YNOTV_ANDROID_JNI_LIBS");
+        let abi = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+            Ok("aarch64") => "arm64-v8a",
+            Ok("arm") => "armeabi-v7a",
+            Ok("x86_64") => "x86_64",
+            Ok("x86") => "x86",
+            arch => panic!("Unsupported Android architecture: {:?}", arch),
+        };
+        let root = std::env::var_os("YNOTV_ANDROID_JNI_LIBS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| manifest.join("../../../plugins/tauri-plugin-android-tv/android/src/main/jniLibs"));
+        let dir = root.join(abi);
+        assert!(dir.join("libmpv.so").is_file(),
+            "Missing Android libmpv: {}. See docs/android-tv.md; desktop DLLs cannot be used.",
+            dir.join("libmpv.so").display());
+        println!("cargo:rustc-link-search=native={}", dir.display());
+        println!("cargo:rerun-if-changed={}", dir.display());
+    }
+
     if target_os == "windows" {
         let libmpv = manifest.join("libmpv");
         if libmpv.join("mpv.lib").exists() {

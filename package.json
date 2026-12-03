@@ -9,6 +9,9 @@
     "email": "tbeezy@users.noreply.github.com"
   },
   "scripts": {
+    "android:init": "node scripts/android-init.mjs",
+    "android:check-native": "node scripts/android-native.mjs",
+    "android:test": "node --test scripts/android-native.test.mjs",
     "dev": "concurrently \"pnpm --filter @ynotv/ui dev\" \"wait-on http://localhost:5173 && pnpm --filter @ynotv/app tauri dev\"",
     "dev:clean": "node scripts/kill-dev.js && pnpm dev",
     "kill-port": "node scripts/kill-dev.js",

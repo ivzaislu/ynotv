@@ -269,12 +269,12 @@ pub enum PlayerEngine {
 }
 
 pub(crate) async fn get_player_engine<R: Runtime>(app: &AppHandle<R>) -> PlayerEngine {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     {
         let _ = app;
         PlayerEngine::LibMpv
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "android")))]
     {
         if let Some(val) = read_store_setting(app, "playerEngine") {
             if let Some(s) = val.as_str() {
@@ -5406,7 +5406,6 @@ fn last_windowed_geometry<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Optio
 // App Entry Point
 // =============================================================================
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 // ─── External Player State (for reuse / single-instance mode) ────────────────
 
 pub struct ExternalPlayerState {
@@ -5423,6 +5422,7 @@ impl ExternalPlayerState {
 
 // ─── App Entry Point ─────────────────────────────────────────────────────────
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "windows")]
     {
@@ -5457,7 +5457,11 @@ pub fn run() {
         }
     }
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(tauri_plugin_android_tv::init());
+
+    builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())

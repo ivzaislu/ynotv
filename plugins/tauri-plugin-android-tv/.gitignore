@@ -1,0 +1,23 @@
+/.vs
+.DS_Store
+.Thumbs.db
+*.sublime*
+.idea/
+debug.log
+package-lock.json
+.vscode/settings.json
+yarn.lock
+
+/.tauri
+/target
+Cargo.lock
+node_modules/
+
+dist-js
+dist
+
+# Local Android SDK and binary dependencies
+android/.gradle/
+android/build/
+android/local.properties
+android/src/main/jniLibs/

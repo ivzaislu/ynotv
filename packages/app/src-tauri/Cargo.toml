@@ -148,6 +148,9 @@ winreg = "0.55"
 [dev-dependencies]
 tempfile = "3"
 
+[target.'cfg(target_os = "android")'.dependencies]
+tauri-plugin-android-tv = { path = "../../../plugins/tauri-plugin-android-tv" }
+
 [patch.crates-io]
 # Local patch adds: set_read_timeout(), receive_nonblocking(), connect_with_timeout()
 rust_cast = { path = "vendor/rust_cast" }

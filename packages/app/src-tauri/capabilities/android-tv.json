@@ -1,0 +1,15 @@
+{
+  "identifier": "android-tv",
+  "description": "Native Android TV surface bridge for the original main UI",
+  "platforms": [
+    "android"
+  ],
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "android-tv:default",
+    "android-tv:allow-prepare-surface",
+    "android-tv:allow-release-surface"
+  ]
+}
